@@ -58,6 +58,9 @@ DEFAULT_ISO_NAME = "Grand Theft Auto - San Andreas (USA) (v1.03).iso"
 #: Matches the split 7z parts, e.g. ``STREAMS.7z.001``.
 STREAM_PART_RE = re.compile(r"^STREAMS\.7z\.(\d+)$", re.IGNORECASE)
 
+#: Minimal standard-opcode replacement for the crashing full custom script.
+FREEROAM_SCM = "MAIN_FREEROAM.SCM"
+
 #: Files that are documentation, not game assets.
 IGNORED_SUFFIXES = (".txt", ".cfg", ".ide", ".dat")
 
@@ -137,6 +140,7 @@ class Settings:
     allow_modded: bool = False
     reuse_build: bool = False
     region: RegionProfile | None = None
+    main_script: str = "legacy"
 
 
 # --------------------------------------------------------------------------- #
@@ -417,7 +421,7 @@ def extract_iso(src: Path, dst: Path) -> None:
         iso.close()
 
 
-def install_project_files(project: Path, build: Path) -> None:
+def install_project_files(project: Path, build: Path, main_script: str = "legacy") -> None:
     for name in ("intro", "text", "data"):
         copy_tree(project / name, build / name)
 
@@ -447,14 +451,79 @@ def install_project_files(project: Path, build: Path) -> None:
             raise BuildError(f"Required GTA V Legacy boot clip is missing: {source}")
         shutil.copyfile(source, movies / movie_name)
 
-    # This split image is an extraction artifact and must not ship.
-    for stale in (build / "models" / "gta3_1.img",):
-        if stale.is_dir():
-            log.debug("Removing stale folder: %s", stale)
-            shutil.rmtree(stale)
-        elif stale.exists():
-            log.debug("Removing stale file: %s", stale)
-            stale.unlink()
+    if main_script == "freeroam":
+        # Replace the full custom MAIN.SCM (its CLEO opcode/thread stack
+        # crashes in PCSX2 after the opening movies) with the small,
+        # standard-opcode free-roam entry. The matching stock code overlays
+        # are restored separately in revert_native_code_overlays().
+        freeroam_source = project / "data" / "SCRIPT" / FREEROAM_SCM
+        if not freeroam_source.is_file():
+            raise BuildError(
+                f"Missing free-roam script {FREEROAM_SCM} in {project / 'data' / 'SCRIPT'}. "
+                "Compile src/data/SCRIPT/freeroam.sc with tools/compile_scripts.sh."
+            )
+        script_dir = build / "data" / "SCRIPT"
+        script_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(freeroam_source, script_dir / "MAIN.SCM")
+        log.info("      Free-roam profile: minimal MAIN.SCM (San Andreas story disabled).")
+
+    # This split image is an extraction artifact and must not ship. Match the
+    # name case-insensitively: ISO extraction preserves the disc's upper-case
+    # name (GTA3_1.IMG) while the build paths are written lower-case, which
+    # matters on case-sensitive filesystems (Linux).
+    models_dir = build / "models"
+    if models_dir.is_dir():
+        for stale in models_dir.iterdir():
+            if stale.name.lower() != "gta3_1.img":
+                continue
+            log.debug("Removing stale split image: %s", stale)
+            if stale.is_dir():
+                shutil.rmtree(stale)
+            else:
+                stale.unlink()
+
+
+def read_iso_file_bytes(src: Path, iso_path: str) -> bytes:
+    """Read one file from an ISO9660 image into memory."""
+    pycdlib = require_module("pycdlib", "pycdlib")
+    iso = pycdlib.PyCdlib()
+    try:
+        iso.open(str(src))
+        buffer = io.BytesIO()
+        iso.get_file_from_iso_fp(buffer, iso_path=iso_path)
+        return buffer.getvalue()
+    finally:
+        iso.close()
+
+
+def revert_native_code_overlays(settings: Settings) -> None:
+    """Restore stock code overlays and remove the CLEO plugin stack.
+
+    The minimal free-roam MAIN.SCM only uses standard opcodes, so the
+    patched INIT/FILELOAD overlays, the relocator and the CLEO ``.dep``
+    plugins are not needed. The boot-verified free-roam configuration runs
+    the stock overlays together with all of the modded assets. The stock
+    overlays are read from the source game ISO.
+    """
+    root = settings.build
+
+    for overlay in ("INIT.NM", "FILELOAD.NM"):
+        data = read_iso_file_bytes(settings.iso, f"/{overlay};1")
+        target = root / overlay
+        for child in root.iterdir():
+            if child.is_file() and child.name.lower() == overlay.lower():
+                target = child
+                break
+        target.write_bytes(data)
+        log.info("      Free-roam profile: restored stock %s.", overlay)
+
+    for child in list(root.iterdir()):
+        if child.name.lower() == "plugins" and child.is_dir():
+            shutil.rmtree(child)
+            log.info("      Free-roam profile: removed CLEO plugins folder.")
+        elif child.name.lower() == "relocator.nm" and child.is_file():
+            child.unlink()
+            log.info("      Free-roam profile: removed relocator.nm.")
 
 
 def collect_stream_parts(streams_dir: Path) -> list[Path]:
@@ -755,7 +824,9 @@ def extract_stage(settings: Settings) -> None:
 
 
 def overlay_stage(settings: Settings) -> None:
-    install_project_files(settings.project, settings.build)
+    install_project_files(settings.project, settings.build, settings.main_script)
+    if settings.main_script == "freeroam":
+        revert_native_code_overlays(settings)
 
 
 def audio_stage(settings: Settings) -> None:
@@ -968,6 +1039,12 @@ def load_settings(args: argparse.Namespace) -> Settings:
 
     reuse_build = (args.reuse_build or flag("reuse_build")) and not args.clean
 
+    main_script = args.main_script or config.get("DEFAULT", "main_script", fallback="legacy")
+    if main_script not in ("legacy", "freeroam"):
+        raise BuildError(
+            f"Unknown main_script '{main_script}'. Use 'legacy' or 'freeroam'."
+        )
+
     return Settings(
         iso=iso,
         output=output,
@@ -975,6 +1052,7 @@ def load_settings(args: argparse.Namespace) -> Settings:
         build=build,
         allow_modded=args.allow_modded or flag("allow_modded"),
         reuse_build=reuse_build,
+        main_script=main_script,
     )
 
 
@@ -994,6 +1072,15 @@ def add_build_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentPar
                             help="Reuse an existing build folder instead of extracting again")
     extraction.add_argument("--clean", action="store_true",
                             help="Force a clean build (removes the build folder)")
+
+    parser.add_argument(
+        "--main-script",
+        choices=("legacy", "freeroam"),
+        default=None,
+        help="Script profile: 'legacy' keeps the full custom GTA V script; "
+             "'freeroam' uses the stable minimal no-story free-roam MAIN.SCM "
+             "with stock code overlays (recommended for PCSX2).",
+    )
 
     parser.add_argument("-v", "--verbose", action="store_true", help="Enable debug logging")
     return parser

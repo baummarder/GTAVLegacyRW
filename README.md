@@ -12,7 +12,7 @@ The output is intended for emulators such as PCSX2 and PS2 hardware using OPL/Fr
 >
 > **This repository continues the legacy of [GTAVLegacy by Daniel Santos](https://github.com/DanielSant0s/GTAVLegacy).** See [Project lineage](#project-lineage).
 
-**Current test build:** `GTA Legacy Alpha build 0.1.9`. Its startup sequence uses the GTA V clips in `src/intro/` in place of San Andreas's opening movies. It has been checked in PCSX2; real PS2 hardware still needs testing.
+**Current test build:** `GTA Legacy Alpha build 0.1.9`. Its startup sequence uses the GTA V clips in `src/intro/` in place of San Andreas's opening movies. It has been checked in PCSX2; real PS2 hardware still needs testing. The default **`freeroam` script profile** now boots into a stable, no-story Los Santos free-roam spawn in PCSX2 — see [Boot verification and the free-roam profile](#boot-verification-and-the-free-roam-profile).
 
 **A personal note:** This project is currently at the bottom of my active to-do list. Other priorities come first for now.
 
@@ -87,7 +87,9 @@ The repo also ships PS2 binary patches (`src/overlays/*.NM`, `src/plugins/*.dep`
 | GTA V boot clips | ✅ Included | `VLOGOS.RGM` and `VLOAD.RGM` replace the stock San Andreas startup movies; checked in PCSX2. |
 | PAL (`SLES_529.27`) | ⛔ Temporarily disabled | The PS2 startup screen appears, but the game does not continue. PAL investigation is isolated under `experimental/pal/`. |
 | Other regions/revisions | ⚪ Not supported | Use the supported US NTSC-U v1.03 release. |
-| In-game compatibility | ⚪ Not verified | A successful ISO build does not confirm that gameplay works on PCSX2 or PS2 hardware. |
+| Free-roam profile in PCSX2 | ✅ Boot-verified (log) | The `freeroam` profile reaches `Into TheGame!!!`, keeps rendering 3D for ~170 s with no TLB/exception and never loads the SA story cutscene overlays. A visual texture check via F8 is still pending. See [Boot verification](#boot-verification-and-the-free-roam-profile). |
+| Full legacy script profile | ⚠️ Crashes after the boot clips | Reaches `Into TheGame!!!`, then an R5900/TLB null-pointer jump in the custom script/CLEO stack. The native overlays/plugins themselves are stable with the stock script. Use `--main-script freeroam` for a stable boot. |
+| Real PS2 hardware | ⚪ Not verified | A successful PCSX2 run does not confirm hardware/OPL behaviour. |
 
 Asset categories included:
 
@@ -104,6 +106,29 @@ Asset categories included:
 ### 📸 Screenshots
 
 There are no verified gameplay screenshots of the current build in the repository yet. Genuine captures will be added after the build has been checked in-game; no mockups are used as screenshots.
+
+### ✅ Boot verification and the free-roam profile
+
+The NTSC-U build was boot-tested in **PCSX2 2.8.2 on macOS** (2027-01-01). What was isolated:
+
+- The **packaging and asset layer is sound**: the rebuilt `gta3.img` / `gta_int.img` (16 251 / 2 478 entries), the GTA V TXD/DFF assets and the GTA V boot clips load; PCSX2 decodes the replaced movies as `MOVIES/VCNTSC.PSS` and `MOVIES/OPEN1.PSS`.
+- The **full legacy script profile** (`MAIN.SCM` + the CLEO `.dep` plugins + patched `INIT.NM`/`FILELOAD.NM` + `relocator.nm`) reaches the engine (`Into TheGame!!!`) but, shortly after the second `INIT.NM` overlay load, jumps through a null pointer (`TLB Miss pc=0x556664 addr=0x0`, then `Jump to unaligned address`). Bisecting the built ISO showed the patched overlays and CLEO runtime are **stable with the stock `MAIN.SCM`**; the crash is triggered by the full custom script / its custom-opcode threads.
+- A new **`freeroam` profile** avoids that stack. It installs a tiny `MAIN.SCM` compiled from [`src/data/SCRIPT/freeroam.sc`](src/data/SCRIPT/freeroam.sc) using **standard opcodes only**. The script creates the player at the project's Los Santos beach spawn (`223.35, -1753.37, 4.67`), streams the area, fades in, enables the HUD and idles in free roam — **no San Andreas story mission is started**. The profile also restores the stock `INIT.NM` / `FILELOAD.NM` overlays from the source ISO and omits the CLEO `plugins/` folder and `relocator.nm`.
+
+The resulting ISO ran for ~170 s in PCSX2 with **no TLB/exception**, kept compiling/rendering micro-programs, and never loaded the `clothes.nm` / `cutscene.nm` story overlays.
+
+`config.ini` selects `main_script = freeroam` by default. To build the original full custom script instead, pass `--main-script legacy` (or set the key to `legacy`).
+
+```bash
+# Log-based boot check (no screen-recording permission needed):
+tools/pcsx2_boot_check.sh --iso "SLUS_209.46.GTA V Legacy NTSC-U Alpha.iso"
+
+# Recompile the minimal script after editing freeroam.sc (the compiled
+# MAIN_FREEROAM.SCM is committed, so normal ISO builds do not need gta3sc):
+tools/compile_scripts.sh
+```
+
+> **Visual check:** macOS Screen Recording permission can make `screencapture` omit the PCSX2 window, so the verification above is log-based. For a visual confirmation, boot the ISO in PCSX2 and press **F8** — the PNG is written to the PCSX2 `snaps/` folder.
 
 ---
 
@@ -228,6 +253,7 @@ Every option overrides the matching `config.ini` value.
 | `--only STAGE[,STAGE...]` | Run only these stages. |
 | `--skip STAGE[,STAGE...]` | Skip these stages. |
 | `--allow-modded` | Skip the ISO checksum verification. |
+| `--main-script {legacy,freeroam}` | Choose the script profile. `freeroam` (default in `config.ini`) installs the stable no-story free-roam `MAIN.SCM` and stock code overlays; `legacy` keeps the full custom GTA V script + CLEO stack. |
 | `--reuse-build` | Reuse an existing extraction instead of extracting again. |
 | `--clean` | Force a clean build (remove the build folder). Default unless `--reuse-build` is given. |
 | `--install-deps` | Install the Python packages from `requirements.txt` before running. |
@@ -274,6 +300,7 @@ reuse_build = False
 | `build_path` | Working folder for the extracted ISO. **Removed on every build** unless `reuse_build`/`--reuse-build` is set. |
 | `allow_modded` | `True` = skip the ISO checksum verification. |
 | `reuse_build` | `True` = keep and reuse an existing `build/` extraction (faster, but stale files can leak into the ISO). |
+| `main_script` | `freeroam` (default) = stable minimal no-story spawn with stock code overlays; `legacy` = full custom GTA V script + CLEO stack. |
 
 The script no longer rewrites `config.ini`; the old `[SAVED_CONFIG]` section is gone. The former `uiso_path` and `imgconsole_path` keys are obsolete because no external tools are used any more.
 

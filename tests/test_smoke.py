@@ -106,7 +106,8 @@ def make_fixture(work: Path) -> tuple[Path, Path]:
             "MODELS/GTA3.IMG": gta3_source.read_bytes(),
             "MODELS/GTA_INT.IMG": interior_source.read_bytes(),
             "MODELS/GTA3_1.IMG": b"should-be-dropped",
-            "MOVIES/LOGO.PSS": b"should-be-dropped",
+            "MOVIES/OPEN1.PSS": b"stock-open1-movie",
+            "MOVIES/VCNTSC.PSS": b"stock-vcntsc-logo",
             "DATA/HANDLING.CFG": b"original-handling",
         },
     )
@@ -115,6 +116,11 @@ def make_fixture(work: Path) -> tuple[Path, Path]:
     (project / "models").mkdir(parents=True)
     (project / "models" / "gta3.img").write_bytes(gta3_source.read_bytes())
     (project / "models" / "gta_int.img").write_bytes(interior_source.read_bytes())
+    # Alpha 0.1.9 replaces the two boot movies with these GTA V clips; the
+    # overlay stage aborts if either clip is missing.
+    (project / "intro").mkdir(parents=True)
+    (project / "intro" / "VLOGOS.RGM").write_bytes(b"GTAV-VLOGOS-CLIP")
+    (project / "intro" / "VLOAD.RGM").write_bytes(b"GTAV-VLOAD-CLIP")
     (project / "data").mkdir()
     (project / "data" / "HANDLING.CFG").write_bytes(b"patched-handling")
     (project / "data" / "OTHER_SCRIPTS.SC").write_text("level two filename", encoding="ascii")
@@ -199,6 +205,7 @@ class BuildTest(unittest.TestCase):
                 "--build-dir", str(work / "build"),
                 "--output", str(output),
                 "--allow-modded",
+                "--main-script", "legacy",
             ]
 
             # The central tool runs the complete pipeline, including verification.
@@ -214,13 +221,22 @@ class BuildTest(unittest.TestCase):
                 iso.open(str(output))
                 root = iso_children(iso)
                 self.assertIn("SYSTEM.CNF;1", root)
-                self.assertNotIn("MOVIES", root)
+                # The boot movies are kept but replaced with the GTA V clips.
+                self.assertIn("MOVIES", root)
+                movies = iso_children(iso, "/MOVIES")
+                self.assertIn("OPEN1.PSS;1", movies)
+                self.assertIn("VCNTSC.PSS;1", movies)
                 iso.get_record(iso_path="/DATA/OTHER_SCRIPTS.SC;1")
 
                 extracted = work / "check"
                 extracted.mkdir()
                 iso.get_file_from_iso(str(extracted / "handling.cfg"), iso_path="/DATA/HANDLING.CFG;1")
                 self.assertEqual((extracted / "handling.cfg").read_bytes(), b"patched-handling")
+
+                iso.get_file_from_iso(str(extracted / "OPEN1.PSS"), iso_path="/MOVIES/OPEN1.PSS;1")
+                iso.get_file_from_iso(str(extracted / "VCNTSC.PSS"), iso_path="/MOVIES/VCNTSC.PSS;1")
+                self.assertEqual((extracted / "OPEN1.PSS").read_bytes(), b"GTAV-VLOAD-CLIP")
+                self.assertEqual((extracted / "VCNTSC.PSS").read_bytes(), b"GTAV-VLOGOS-CLIP")
 
                 iso.get_file_from_iso(
                     str(extracted / "gta3.img"), iso_path="/MODELS/GTA3.IMG;1"
@@ -384,6 +400,7 @@ class CliTest(unittest.TestCase):
                         "--config", str(ROOT / "config.ini"),
                         "--project-dir", str(project),
                         "--build-dir", str(work / "build"),
+                        "--main-script", "legacy",
                     ]
                 )
 
@@ -411,6 +428,56 @@ class IsoPathTest(unittest.TestCase):
             buildiso.iso_path(Path("DATA/SCRIPT/OTHER_SCRIPTS.SC"), is_file=True),
             "/DATA/SCRIPT/OTHER_SCRIPTS.SC;1",
         )
+
+
+class FreeroamProfileTest(unittest.TestCase):
+    def test_install_swaps_in_minimal_main_scm(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            project = root / "project"
+            build = root / "build"
+
+            # install_project_files requires the two boot clips.
+            intro = project / "intro"
+            intro.mkdir(parents=True)
+            (intro / "VLOGOS.RGM").write_bytes(b"logos")
+            (intro / "VLOAD.RGM").write_bytes(b"load")
+
+            script_source = project / "data" / "SCRIPT"
+            script_source.mkdir(parents=True)
+            (script_source / "MAIN_FREEROAM.SCM").write_bytes(b"FREE-ROAM-SCM")
+
+            script_target = build / "data" / "SCRIPT"
+            script_target.mkdir(parents=True)
+            (script_target / "MAIN.SCM").write_bytes(b"LEGACY-SCM")
+
+            buildiso.install_project_files(project, build, "freeroam")
+
+            self.assertEqual(
+                (script_target / "MAIN.SCM").read_bytes(), b"FREE-ROAM-SCM"
+            )
+            # Boot movies are still deployed for the PS2 startup sequence.
+            self.assertTrue((build / "movies" / "VCNTSC.PSS").is_file())
+            self.assertTrue((build / "movies" / "OPEN1.PSS").is_file())
+
+    def test_legacy_profile_leaves_main_scm_untouched(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            project = root / "project"
+            build = root / "build"
+            intro = project / "intro"
+            intro.mkdir(parents=True)
+            (intro / "VLOGOS.RGM").write_bytes(b"logos")
+            (intro / "VLOAD.RGM").write_bytes(b"load")
+            script_target = build / "data" / "SCRIPT"
+            script_target.mkdir(parents=True)
+            (script_target / "MAIN.SCM").write_bytes(b"LEGACY-SCM")
+
+            buildiso.install_project_files(project, build, "legacy")
+
+            self.assertEqual(
+                (script_target / "MAIN.SCM").read_bytes(), b"LEGACY-SCM"
+            )
 
 
 if __name__ == "__main__":
