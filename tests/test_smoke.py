@@ -205,6 +205,7 @@ class BuildTest(unittest.TestCase):
                 "--build-dir", str(work / "build"),
                 "--output", str(output),
                 "--allow-modded",
+                "--main-script", "legacy",
             ]
 
             # The central tool runs the complete pipeline, including verification.
@@ -399,6 +400,7 @@ class CliTest(unittest.TestCase):
                         "--config", str(ROOT / "config.ini"),
                         "--project-dir", str(project),
                         "--build-dir", str(work / "build"),
+                        "--main-script", "legacy",
                     ]
                 )
 
@@ -426,6 +428,56 @@ class IsoPathTest(unittest.TestCase):
             buildiso.iso_path(Path("DATA/SCRIPT/OTHER_SCRIPTS.SC"), is_file=True),
             "/DATA/SCRIPT/OTHER_SCRIPTS.SC;1",
         )
+
+
+class FreeroamProfileTest(unittest.TestCase):
+    def test_install_swaps_in_minimal_main_scm(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            project = root / "project"
+            build = root / "build"
+
+            # install_project_files requires the two boot clips.
+            intro = project / "intro"
+            intro.mkdir(parents=True)
+            (intro / "VLOGOS.RGM").write_bytes(b"logos")
+            (intro / "VLOAD.RGM").write_bytes(b"load")
+
+            script_source = project / "data" / "SCRIPT"
+            script_source.mkdir(parents=True)
+            (script_source / "MAIN_FREEROAM.SCM").write_bytes(b"FREE-ROAM-SCM")
+
+            script_target = build / "data" / "SCRIPT"
+            script_target.mkdir(parents=True)
+            (script_target / "MAIN.SCM").write_bytes(b"LEGACY-SCM")
+
+            buildiso.install_project_files(project, build, "freeroam")
+
+            self.assertEqual(
+                (script_target / "MAIN.SCM").read_bytes(), b"FREE-ROAM-SCM"
+            )
+            # Boot movies are still deployed for the PS2 startup sequence.
+            self.assertTrue((build / "movies" / "VCNTSC.PSS").is_file())
+            self.assertTrue((build / "movies" / "OPEN1.PSS").is_file())
+
+    def test_legacy_profile_leaves_main_scm_untouched(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            project = root / "project"
+            build = root / "build"
+            intro = project / "intro"
+            intro.mkdir(parents=True)
+            (intro / "VLOGOS.RGM").write_bytes(b"logos")
+            (intro / "VLOAD.RGM").write_bytes(b"load")
+            script_target = build / "data" / "SCRIPT"
+            script_target.mkdir(parents=True)
+            (script_target / "MAIN.SCM").write_bytes(b"LEGACY-SCM")
+
+            buildiso.install_project_files(project, build, "legacy")
+
+            self.assertEqual(
+                (script_target / "MAIN.SCM").read_bytes(), b"LEGACY-SCM"
+            )
 
 
 if __name__ == "__main__":
