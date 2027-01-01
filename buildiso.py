@@ -447,14 +447,20 @@ def install_project_files(project: Path, build: Path) -> None:
             raise BuildError(f"Required GTA V Legacy boot clip is missing: {source}")
         shutil.copyfile(source, movies / movie_name)
 
-    # This split image is an extraction artifact and must not ship.
-    for stale in (build / "models" / "gta3_1.img",):
-        if stale.is_dir():
-            log.debug("Removing stale folder: %s", stale)
-            shutil.rmtree(stale)
-        elif stale.exists():
-            log.debug("Removing stale file: %s", stale)
-            stale.unlink()
+    # This split image is an extraction artifact and must not ship. Match the
+    # name case-insensitively: ISO extraction preserves the disc's upper-case
+    # name (GTA3_1.IMG) while the build paths are written lower-case, which
+    # matters on case-sensitive filesystems (Linux).
+    models_dir = build / "models"
+    if models_dir.is_dir():
+        for stale in models_dir.iterdir():
+            if stale.name.lower() != "gta3_1.img":
+                continue
+            log.debug("Removing stale split image: %s", stale)
+            if stale.is_dir():
+                shutil.rmtree(stale)
+            else:
+                stale.unlink()
 
 
 def collect_stream_parts(streams_dir: Path) -> list[Path]:

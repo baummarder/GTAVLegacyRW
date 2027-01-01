@@ -106,7 +106,8 @@ def make_fixture(work: Path) -> tuple[Path, Path]:
             "MODELS/GTA3.IMG": gta3_source.read_bytes(),
             "MODELS/GTA_INT.IMG": interior_source.read_bytes(),
             "MODELS/GTA3_1.IMG": b"should-be-dropped",
-            "MOVIES/LOGO.PSS": b"should-be-dropped",
+            "MOVIES/OPEN1.PSS": b"stock-open1-movie",
+            "MOVIES/VCNTSC.PSS": b"stock-vcntsc-logo",
             "DATA/HANDLING.CFG": b"original-handling",
         },
     )
@@ -115,6 +116,11 @@ def make_fixture(work: Path) -> tuple[Path, Path]:
     (project / "models").mkdir(parents=True)
     (project / "models" / "gta3.img").write_bytes(gta3_source.read_bytes())
     (project / "models" / "gta_int.img").write_bytes(interior_source.read_bytes())
+    # Alpha 0.1.9 replaces the two boot movies with these GTA V clips; the
+    # overlay stage aborts if either clip is missing.
+    (project / "intro").mkdir(parents=True)
+    (project / "intro" / "VLOGOS.RGM").write_bytes(b"GTAV-VLOGOS-CLIP")
+    (project / "intro" / "VLOAD.RGM").write_bytes(b"GTAV-VLOAD-CLIP")
     (project / "data").mkdir()
     (project / "data" / "HANDLING.CFG").write_bytes(b"patched-handling")
     (project / "data" / "OTHER_SCRIPTS.SC").write_text("level two filename", encoding="ascii")
@@ -214,13 +220,22 @@ class BuildTest(unittest.TestCase):
                 iso.open(str(output))
                 root = iso_children(iso)
                 self.assertIn("SYSTEM.CNF;1", root)
-                self.assertNotIn("MOVIES", root)
+                # The boot movies are kept but replaced with the GTA V clips.
+                self.assertIn("MOVIES", root)
+                movies = iso_children(iso, "/MOVIES")
+                self.assertIn("OPEN1.PSS;1", movies)
+                self.assertIn("VCNTSC.PSS;1", movies)
                 iso.get_record(iso_path="/DATA/OTHER_SCRIPTS.SC;1")
 
                 extracted = work / "check"
                 extracted.mkdir()
                 iso.get_file_from_iso(str(extracted / "handling.cfg"), iso_path="/DATA/HANDLING.CFG;1")
                 self.assertEqual((extracted / "handling.cfg").read_bytes(), b"patched-handling")
+
+                iso.get_file_from_iso(str(extracted / "OPEN1.PSS"), iso_path="/MOVIES/OPEN1.PSS;1")
+                iso.get_file_from_iso(str(extracted / "VCNTSC.PSS"), iso_path="/MOVIES/VCNTSC.PSS;1")
+                self.assertEqual((extracted / "OPEN1.PSS").read_bytes(), b"GTAV-VLOAD-CLIP")
+                self.assertEqual((extracted / "VCNTSC.PSS").read_bytes(), b"GTAV-VLOGOS-CLIP")
 
                 iso.get_file_from_iso(
                     str(extracted / "gta3.img"), iso_path="/MODELS/GTA3.IMG;1"
