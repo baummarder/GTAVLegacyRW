@@ -358,3 +358,41 @@ sfx-tool/AUDIO/STREAMS/TK.PAK
 __pycache__/
 *.pyc
 /build-ntsc/
+
+# ---------------------------------------------------------------------------
+# Copyrighted console dumps must never be committed.
+# Game discs / ISOs (the *.iso rule at the top covers the build input) and
+# PlayStation 2 BIOS/ROM dumps are local-only test material for PCSX2 and
+# real hardware. Keep these patterns broad so a dump dropped into the repo
+# root or a sub-folder cannot accidentally be staged.
+# ---------------------------------------------------------------------------
+*.chd
+*.cso
+*.zso
+*.mdf
+*.mds
+*.nrg
+*.wbfs
+*.bin
+*.BIN
+*.rom
+*.rom0
+*.rom1
+*.rom2
+*.erom
+*.EROM
+*.mec
+*.MEC
+*.nvm
+*.NVM
+scph*.bin
+SCPH*.BIN
+**/bios/
+/bios/
+/BIOS/
+
+# Partial downloads / copies of the game image
+*.iso.download
+*.zip.download
+*.iso.part
+*.iso.tmp
