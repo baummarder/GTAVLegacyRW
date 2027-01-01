@@ -226,35 +226,68 @@ def require_packages(modules: tuple[str, ...] | dict[str, str]) -> None:
         )
 
 
-def copy_tree(src: Path, dst: Path, *, ignored_suffixes: tuple[str, ...] = ()) -> None:
-    """Copy ``src`` into ``dst``, ignoring missing sources."""
-    if not src.is_dir():
-        log.debug("Skipping missing folder: %s", src)
-        return
-    def ignored_entries(_directory: str, names: list[str]) -> set[str]:
-        return {
-            name for name in names
-            if name.lower() in IGNORED_PROJECT_NAMES
-            or Path(name).suffix.lower() in ignored_suffixes
-        }
-
-    shutil.copytree(src, dst, dirs_exist_ok=True, ignore=ignored_entries)
+def ci_child(parent: Path, name: str) -> Path | None:
+    """Return the existing child of ``parent`` whose name matches case-insensitively."""
+    if parent.is_dir():
+        for child in parent.iterdir():
+            if child.name.lower() == name.lower():
+                return child
+    return None
 
 
-def copy_tree_contents(src: Path, dst: Path) -> None:
-    """Copy the *contents* of ``src`` into ``dst``."""
+def ci_path(root: Path, *parts: str) -> Path:
+    """Resolve a build-tree path reusing the on-disk casing of existing entries.
+
+    ISO extraction keeps the disc's upper-case names (``MODELS/GTA3.IMG``) while
+    the build scripts historically use lower-case path components. macOS and
+    Windows hide that difference; on a case-sensitive Linux filesystem the
+    overlay must merge into the existing upper-case directories instead of
+    creating parallel lower-case trees. Missing components are appended using
+    their given case, so this also works for paths that do not exist yet.
+    """
+    current = root
+    for part in parts:
+        existing = ci_child(current, part)
+        current = existing if existing is not None else current / part
+    return current
+
+
+def _ignored_name(name: str, ignored_suffixes: tuple[str, ...]) -> bool:
+    return (
+        name.lower() in IGNORED_PROJECT_NAMES
+        or Path(name).suffix.lower() in ignored_suffixes
+    )
+
+
+def merge_tree_ci(src: Path, dst: Path, *, ignored_suffixes: tuple[str, ...] = ()) -> None:
+    """Recursively copy ``src`` into ``dst`` merging into CI-equal directories."""
     if not src.is_dir():
         log.debug("Skipping missing folder: %s", src)
         return
     dst.mkdir(parents=True, exist_ok=True)
-    for entry in src.iterdir():
-        if entry.name.lower() in IGNORED_PROJECT_NAMES:
-            continue
-        target = dst / entry.name
-        if entry.is_dir():
-            shutil.copytree(entry, target, dirs_exist_ok=True)
-        else:
-            shutil.copy2(entry, target)
+    for root, directories, files in os.walk(src):
+        # Do not descend into VCS/editor/cache metadata folders.
+        directories[:] = [d for d in directories if not _ignored_name(d, ignored_suffixes)]
+        rel = Path(root).relative_to(src)
+        dst_dir = dst if str(rel) == "." else ci_path(dst, *rel.parts)
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        for filename in files:
+            if _ignored_name(filename, ignored_suffixes):
+                continue
+            source_file = Path(root) / filename
+            target_file = ci_path(dst_dir, filename)
+            target_file.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source_file, target_file)
+
+
+def copy_tree(src: Path, dst: Path, *, ignored_suffixes: tuple[str, ...] = ()) -> None:
+    """Copy ``src`` into ``dst`` (case-insensitive merge), ignoring missing sources."""
+    merge_tree_ci(src, dst, ignored_suffixes=ignored_suffixes)
+
+
+def copy_tree_contents(src: Path, dst: Path) -> None:
+    """Copy the *contents* of ``src`` into ``dst`` (case-insensitive merge)."""
+    merge_tree_ci(src, dst)
 
 
 def collect_assets(folder: Path) -> list[Path]:
@@ -422,18 +455,21 @@ def extract_iso(src: Path, dst: Path) -> None:
 
 
 def install_project_files(project: Path, build: Path, main_script: str = "legacy") -> None:
-    for name in ("intro", "text", "data"):
-        copy_tree(project / name, build / name)
+    # Resolve destinations case-insensitively so Linux (case-sensitive) merges
+    # into the upper-case directories created by ISO extraction (TEXT/DATA/...).
+    copy_tree(project / "intro", ci_path(build, "intro"))
+    copy_tree(project / "text", ci_path(build, "text"))
+    copy_tree(project / "data", ci_path(build, "data"))
 
     # PNG/PSD files under models/txd/vphone are source artwork; the game uses
     # the compiled TXD dictionaries copied alongside them instead.
-    copy_tree(project / "models", build / "models", ignored_suffixes=(".png", ".psd"))
+    copy_tree(project / "models", ci_path(build, "models"), ignored_suffixes=(".png", ".psd"))
 
     for name in ("CONFIG", "SFX"):
-        copy_tree(project / "audio" / name, build / "audio" / name)
+        copy_tree(project / "audio" / name, ci_path(build, "audio", name))
 
-    for name in ("anim", "plugins"):
-        copy_tree(project / name, build / name)
+    copy_tree(project / "anim", ci_path(build, "anim"))
+    copy_tree(project / "plugins", ci_path(build, "plugins"))
 
     copy_tree_contents(project / "overlays", build)
 
@@ -443,7 +479,7 @@ def install_project_files(project: Path, build: Path, main_script: str = "legacy
         "VCNTSC.PSS": "VLOGOS.RGM",
         "OPEN1.PSS": "VLOAD.RGM",
     }
-    movies = build / "movies"
+    movies = ci_path(build, "movies")
     movies.mkdir(parents=True, exist_ok=True)
     for movie_name, intro_name in boot_movies.items():
         source = project / "intro" / intro_name
@@ -462,16 +498,16 @@ def install_project_files(project: Path, build: Path, main_script: str = "legacy
                 f"Missing free-roam script {FREEROAM_SCM} in {project / 'data' / 'SCRIPT'}. "
                 "Compile src/data/SCRIPT/freeroam.sc with tools/compile_scripts.sh."
             )
-        script_dir = build / "data" / "SCRIPT"
-        script_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(freeroam_source, script_dir / "MAIN.SCM")
+        script_target = ci_path(build, "data", "SCRIPT", "MAIN.SCM")
+        script_target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(freeroam_source, script_target)
         log.info("      Free-roam profile: minimal MAIN.SCM (San Andreas story disabled).")
 
     # This split image is an extraction artifact and must not ship. Match the
     # name case-insensitively: ISO extraction preserves the disc's upper-case
     # name (GTA3_1.IMG) while the build paths are written lower-case, which
     # matters on case-sensitive filesystems (Linux).
-    models_dir = build / "models"
+    models_dir = ci_path(build, "models")
     if models_dir.is_dir():
         for stale in models_dir.iterdir():
             if stale.name.lower() != "gta3_1.img":
@@ -495,7 +531,7 @@ def prune_stale_source_art(build: Path) -> None:
     leftovers so incremental builds stay reproducible; a clean build never had
     them in the first place.
     """
-    models = build / "models"
+    models = ci_path(build, "models")
     if models.is_dir():
         for path in models.rglob("*"):
             if path.is_file() and path.suffix.lower() in (".png", ".psd"):
@@ -537,21 +573,19 @@ def revert_native_code_overlays(settings: Settings) -> None:
 
     for overlay in ("INIT.NM", "FILELOAD.NM"):
         data = read_iso_file_bytes(settings.iso, f"/{overlay};1")
-        target = root / overlay
-        for child in root.iterdir():
-            if child.is_file() and child.name.lower() == overlay.lower():
-                target = child
-                break
+        target = ci_path(root, overlay)
         target.write_bytes(data)
         log.info("      Free-roam profile: restored stock %s.", overlay)
 
-    for child in list(root.iterdir()):
-        if child.name.lower() == "plugins" and child.is_dir():
-            shutil.rmtree(child)
-            log.info("      Free-roam profile: removed CLEO plugins folder.")
-        elif child.name.lower() == "relocator.nm" and child.is_file():
-            child.unlink()
-            log.info("      Free-roam profile: removed relocator.nm.")
+    plugins_dir = ci_path(root, "plugins")
+    if plugins_dir.is_dir():
+        shutil.rmtree(plugins_dir)
+        log.info("      Free-roam profile: removed CLEO plugins folder.")
+
+    relocator = ci_path(root, "relocator.nm")
+    if relocator.is_file():
+        relocator.unlink()
+        log.info("      Free-roam profile: removed relocator.nm.")
 
 
 def collect_stream_parts(streams_dir: Path) -> list[Path]:
@@ -606,10 +640,10 @@ def unpack_streams(streams_dir: Path, target_dir: Path) -> None:
 
 def rebuild_img_archives(settings: Settings) -> None:
     """Merge the assets from ``src/assets`` into the extracted IMG archives."""
-    models = settings.build / "models"
+    models = ci_path(settings.build, "models")
 
     for archive_name, categories in IMG_ASSET_GROUPS.items():
-        archive = models / archive_name
+        archive = ci_path(models, archive_name)
         if not archive.is_file():
             raise BuildError(
                 f"Missing {archive_name} in {models}.\n"
@@ -845,7 +879,8 @@ def prepare_build_folder(settings: Settings) -> None:
 
 
 def extract_stage(settings: Settings) -> None:
-    if settings.reuse_build and (settings.build / "models" / "gta3.img").is_file():
+    existing_img = ci_path(settings.build, "models", "gta3.img")
+    if settings.reuse_build and existing_img.is_file():
         log.info("      Existing extraction found, skipping.")
         return
     extract_iso(settings.iso, settings.build)
@@ -860,7 +895,7 @@ def overlay_stage(settings: Settings) -> None:
 def audio_stage(settings: Settings) -> None:
     unpack_streams(
         settings.project / "audio" / "STREAMS",
-        settings.build / "audio" / "STREAMS",
+        ci_path(settings.build, "audio", "STREAMS"),
     )
 
 

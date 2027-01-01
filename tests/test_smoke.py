@@ -480,5 +480,38 @@ class FreeroamProfileTest(unittest.TestCase):
             )
 
 
+class CaseInsensitiveMergeTest(unittest.TestCase):
+    """Linux builds extract upper-case disc names; the overlay must merge in."""
+
+    def test_ci_merge_reuses_upper_case_disc_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            build = root / "build"
+
+            # Simulate the extracted PS2 ISO tree (upper-case disc names).
+            (build / "MODELS" / "TXD").mkdir(parents=True)
+            (build / "MODELS" / "GTA3.IMG").write_bytes(b"STOCK-IMG")
+            (build / "MODELS" / "TXD" / "OLD.TXD").write_bytes(b"old")
+
+            # The mod source uses lower-case folder/file names.
+            src_models = root / "src" / "models"
+            (src_models / "txd").mkdir(parents=True)
+            (src_models / "gta3.img").write_bytes(b"MODDED-IMG")
+            (src_models / "txd" / "NEW.TXD").write_bytes(b"new")
+
+            models_dir = buildiso.ci_path(build, "models")
+            self.assertEqual(models_dir.name, "MODELS")
+            # The lower-case lookup must resolve to the upper-case archive.
+            self.assertEqual(buildiso.ci_path(models_dir, "gta3.img").name, "GTA3.IMG")
+
+            buildiso.merge_tree_ci(src_models, models_dir)
+
+            # Existing stock file is overwritten through its upper-case name.
+            self.assertEqual((build / "MODELS" / "GTA3.IMG").read_bytes(), b"MODDED-IMG")
+            # New mod asset lands in the SAME TXD directory, not a parallel one.
+            self.assertTrue((build / "MODELS" / "TXD" / "NEW.TXD").is_file())
+            self.assertTrue((build / "MODELS" / "TXD" / "OLD.TXD").is_file())
+
+
 if __name__ == "__main__":
     unittest.main()
