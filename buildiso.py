@@ -140,7 +140,7 @@ class Settings:
     allow_modded: bool = False
     reuse_build: bool = False
     region: RegionProfile | None = None
-    main_script: str = "legacy"
+    main_script: str = "freeroam"
 
 
 # --------------------------------------------------------------------------- #
@@ -481,6 +481,34 @@ def install_project_files(project: Path, build: Path, main_script: str = "legacy
                 shutil.rmtree(stale)
             else:
                 stale.unlink()
+
+    prune_stale_source_art(build)
+
+
+def prune_stale_source_art(build: Path) -> None:
+    """Remove stale files a reused build tree must not ship.
+
+    The overlay never copies source artwork (``*.png``/``*.psd`` under
+    ``models``), but an older or manually restored ``build/`` can still hold
+    them. Likewise, ISO9660 Level 2 names are capped at 31 characters, so any
+    leftover dev file with a longer name would abort ``mkps2iso``. Prune those
+    leftovers so incremental builds stay reproducible; a clean build never had
+    them in the first place.
+    """
+    models = build / "models"
+    if models.is_dir():
+        for path in models.rglob("*"):
+            if path.is_file() and path.suffix.lower() in (".png", ".psd"):
+                log.debug("Removing stale source artwork: %s", path)
+                path.unlink()
+
+    for path in build.rglob("*"):
+        if path.is_file() and len(path.name) > 31:
+            log.warning(
+                "Removing stale file whose name exceeds the 31-char ISO limit: %s",
+                path.relative_to(build),
+            )
+            path.unlink()
 
 
 def read_iso_file_bytes(src: Path, iso_path: str) -> bytes:
@@ -1039,7 +1067,9 @@ def load_settings(args: argparse.Namespace) -> Settings:
 
     reuse_build = (args.reuse_build or flag("reuse_build")) and not args.clean
 
-    main_script = args.main_script or config.get("DEFAULT", "main_script", fallback="legacy")
+    # The stable no-story free-roam entry is the default; the full legacy
+    # CLEO script stays available as an explicit opt-in (--main-script legacy).
+    main_script = args.main_script or config.get("DEFAULT", "main_script", fallback="freeroam")
     if main_script not in ("legacy", "freeroam"):
         raise BuildError(
             f"Unknown main_script '{main_script}'. Use 'legacy' or 'freeroam'."

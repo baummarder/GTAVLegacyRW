@@ -48,7 +48,8 @@ BUILD_PLAYER_MODEL (iPlayer)
 SET_TIME_OF_DAY (10, 0)
 
 // Let collision and the freshly built player model stream in before fade-up.
-WAIT 5000
+// PCSX2 on a modest host streams the IMGs slowly, so give it a full 6 s.
+WAIT 6000
 
 SET_CAMERA_BEHIND_PLAYER ()
 
@@ -59,8 +60,11 @@ DISPLAY_ZONE_NAMES TRUE
 DISPLAY_CAR_NAMES TRUE
 CLEAR_HELP
 SET_PLAYER_CONTROL (iPlayer, ON)
+SET_CAMERA_BEHIND_PLAYER ()
 
-// Idle forever in free roam; no mission thread is launched.
+// Idle forever in free roam; no mission thread is ever launched, so the
+// San Andreas story line cannot start. Keep control with the player.
 free_roam_loop:
 WAIT 250
+SET_PLAYER_CONTROL (iPlayer, ON)
 GOTO free_roam_loop

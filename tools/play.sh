@@ -38,4 +38,5 @@ fi
 [ -n "$BIN" ] && [ -x "$BIN" ] || { echo "PCSX2 not found. Set PCSX2_APP=/path/to/PCSX2" >&2; exit 2; }
 
 echo "Launching: $ISO"
-exec "$BIN" "${PASS_ARGS[@]}" "$ISO"
+# Bash 3.2 (macOS) safe expansion for a possibly empty array.
+exec "$BIN" ${PASS_ARGS[@]+"${PASS_ARGS[@]}"} "$ISO"
