@@ -33,13 +33,24 @@ SET_GROUP_LEADER (player_group, hPlayerPed)
 REQUEST_COLLISION (223.3513, -1753.368)
 LOAD_SCENE (223.3513, -1753.368, 4.6704)
 
-SET_TIME_OF_DAY (10, 0)
-
-// Give collision and the streamed area a moment to become ready.
-WAIT 3000
-
 SET_CAMERA_BEHIND_PLAYER ()
 SET_CHAR_HEADING (hPlayerPed, 180.0)
+
+// Assemble the skinned player from the clothes components in PLAYER.IMG.
+// Without this the player ped has no model and renders as a green
+// placeholder triangle. Names mirror the stock GTA San Andreas outfit.
+GIVE_PLAYER_CLOTHES_OUTSIDE_SHOP (iPlayer, SHIRTABLUE, SHIRTA, 0)
+GIVE_PLAYER_CLOTHES_OUTSIDE_SHOP (iPlayer, PLAYER_FACE, HEAD, 1)
+GIVE_PLAYER_CLOTHES_OUTSIDE_SHOP (iPlayer, JEANSDENIM, JEANS, 2)
+GIVE_PLAYER_CLOTHES_OUTSIDE_SHOP (iPlayer, SHOEDRESSBLK, SHOE, 3)
+BUILD_PLAYER_MODEL (iPlayer)
+
+SET_TIME_OF_DAY (10, 0)
+
+// Let collision and the freshly built player model stream in before fade-up.
+WAIT 5000
+
+SET_CAMERA_BEHIND_PLAYER ()
 
 DO_FADE (1500, FADE_IN)
 DISPLAY_RADAR TRUE
